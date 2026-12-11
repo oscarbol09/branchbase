@@ -9,14 +9,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/branchbase/branchbase/internal/config"
 	"github.com/branchbase/branchbase/internal/driver"
 )
 
 type doctorMockDriver struct{}
 
-func (d *doctorMockDriver) Name() string                        { return "mockdoc" }
-func (d *doctorMockDriver) Ping(ctx context.Context) error      { return nil }
-func (d *doctorMockDriver) Close() error                        { return nil }
+func (d *doctorMockDriver) Name() string                   { return "mockdoc" }
+func (d *doctorMockDriver) Ping(ctx context.Context) error { return nil }
+func (d *doctorMockDriver) Close() error                   { return nil }
 func (d *doctorMockDriver) BranchExists(ctx context.Context, branchName string) (bool, error) {
 	return true, nil
 }
@@ -34,6 +35,87 @@ func init() {
 	driver.Register("mockdoc", func(params map[string]interface{}) (driver.Driver, error) {
 		return &doctorMockDriver{}, nil
 	})
+}
+
+func TestFormatBackendAddr(t *testing.T) {
+	tests := []struct {
+		name   string
+		cfg    config.Config
+		expect string
+	}{
+		{
+			name: "mongodb uri without credentials",
+			cfg: config.Config{
+				Driver:     "mongodb",
+				Connection: config.ConnectionConfig{URI: "mongodb://localhost:27017"},
+			},
+			expect: "mongodb://localhost:27017",
+		},
+		{
+			name: "mongodb uri redacts password",
+			cfg: config.Config{
+				Driver:     "mongodb",
+				Connection: config.ConnectionConfig{URI: "mongodb://root:secret@localhost:27017/admin"},
+			},
+			expect: "mongodb://root:xxxxx@localhost:27017/admin",
+		},
+		{
+			name: "mongodb atlas srv uri redacts password",
+			cfg: config.Config{
+				Driver:     "mongodb",
+				Connection: config.ConnectionConfig{URI: "mongodb+srv://user:secret@cluster0.example.mongodb.net"},
+			},
+			expect: "mongodb+srv://user:xxxxx@cluster0.example.mongodb.net",
+		},
+		{
+			name: "explicit socket path",
+			cfg: config.Config{
+				Driver:     "postgres",
+				Connection: config.ConnectionConfig{SocketPath: "/var/run/postgresql"},
+			},
+			expect: "/var/run/postgresql",
+		},
+		{
+			name: "host as socket directory",
+			cfg: config.Config{
+				Driver:     "postgres",
+				Connection: config.ConnectionConfig{Host: "/var/run/postgresql", Port: 5432},
+			},
+			expect: "/var/run/postgresql",
+		},
+		{
+			name: "sqlite path",
+			cfg: config.Config{
+				Driver:     "sqlite",
+				Connection: config.ConnectionConfig{Path: "/tmp/myapp.db"},
+			},
+			expect: "/tmp/myapp.db",
+		},
+		{
+			name: "sqlite falls back to base database",
+			cfg: config.Config{
+				Driver:     "sqlite",
+				Connection: config.ConnectionConfig{BaseDatabase: "myapp_dev"},
+			},
+			expect: "myapp_dev",
+		},
+		{
+			name: "host and port",
+			cfg: config.Config{
+				Driver:     "postgres",
+				Connection: config.ConnectionConfig{Host: "127.0.0.1", Port: 5433},
+			},
+			expect: "127.0.0.1:5433",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := formatBackendAddr(&tt.cfg); got != tt.expect {
+				t.Errorf("formatBackendAddr() = %q, want %q", got, tt.expect)
+			}
+		})
+	}
 }
 
 func TestDoctorRun(t *testing.T) {
@@ -80,9 +162,9 @@ type failingMockDriver struct {
 	pingErr error
 }
 
-func (d *failingMockDriver) Name() string                        { return "failingdoc" }
-func (d *failingMockDriver) Ping(ctx context.Context) error      { return d.pingErr }
-func (d *failingMockDriver) Close() error                        { return nil }
+func (d *failingMockDriver) Name() string                   { return "failingdoc" }
+func (d *failingMockDriver) Ping(ctx context.Context) error { return d.pingErr }
+func (d *failingMockDriver) Close() error                   { return nil }
 func (d *failingMockDriver) BranchExists(ctx context.Context, branchName string) (bool, error) {
 	return false, nil
 }
@@ -235,4 +317,3 @@ func TestDoctorRun_FailureModes(t *testing.T) {
 		}
 	})
 }
-

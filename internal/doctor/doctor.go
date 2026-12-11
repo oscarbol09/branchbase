@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +28,35 @@ type CheckResult struct {
 type DoctorReport struct {
 	Checks    []CheckResult `json:"checks"`
 	AllPassed bool          `json:"all_passed"`
+}
+
+func formatBackendAddr(cfg *config.Config) string {
+	conn := cfg.Connection
+	if conn.URI != "" {
+		return redactConnectionURI(conn.URI)
+	}
+	if conn.SocketPath != "" {
+		return conn.SocketPath
+	}
+	if strings.HasPrefix(conn.Host, "/") {
+		return conn.Host
+	}
+	if cfg.Driver == "sqlite" {
+		if conn.Path != "" {
+			return conn.Path
+		}
+		return conn.BaseDatabase
+	}
+	return fmt.Sprintf("%s:%d", conn.Host, conn.Port)
+}
+
+// redactConnectionURI masks password credentials embedded in a connection URI.
+func redactConnectionURI(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return u.Redacted()
 }
 
 func driverParamsForConfig(cfg *config.Config) map[string]interface{} {
@@ -156,13 +186,7 @@ func Run(ctx context.Context, repoPath, customConfig string) *DoctorReport {
 		defer pingCancel()
 
 		if err := drv.Ping(pingCtx); err != nil {
-			backendAddr := fmt.Sprintf("%s:%d", cfg.Connection.Host, cfg.Connection.Port)
-			if cfg.Driver == "sqlite" {
-				backendAddr = cfg.Connection.Path
-				if backendAddr == "" {
-					backendAddr = cfg.Connection.BaseDatabase
-				}
-			}
+			backendAddr := formatBackendAddr(cfg)
 			addCheck(CheckResult{
 				Name:    "Database Backend",
 				Passed:  false,
@@ -170,13 +194,7 @@ func Run(ctx context.Context, repoPath, customConfig string) *DoctorReport {
 				Details: err.Error(),
 			})
 		} else {
-			backendAddr := fmt.Sprintf("%s:%d", cfg.Connection.Host, cfg.Connection.Port)
-			if cfg.Driver == "sqlite" {
-				backendAddr = cfg.Connection.Path
-				if backendAddr == "" {
-					backendAddr = cfg.Connection.BaseDatabase
-				}
-			}
+			backendAddr := formatBackendAddr(cfg)
 			addCheck(CheckResult{
 				Name:    "Database Backend",
 				Passed:  true,
