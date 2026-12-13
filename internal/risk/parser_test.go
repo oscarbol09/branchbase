@@ -88,6 +88,102 @@ func TestDDLParserOperations(t *testing.T) {
 			targetColumn: "amount",
 		},
 		{
+			sql:          "ALTER TABLE users DROP COLUMN IF EXISTS id;",
+			expectedType: "DROP_COLUMN",
+			targetTable:  "users",
+			targetColumn: "id",
+		},
+		{
+			sql:          `ALTER TABLE IF EXISTS ONLY "public"."users" DROP IF EXISTS "email";`,
+			expectedType: "DROP_COLUMN",
+			targetTable:  "users",
+			targetColumn: "email",
+		},
+		{
+			sql:          "ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;",
+			expectedType: "ADD_COLUMN",
+			targetTable:  "users",
+			targetColumn: "email",
+		},
+		{
+			sql:          "alter table if exists users add if not exists bio text;",
+			expectedType: "ADD_COLUMN",
+			targetTable:  "users",
+			targetColumn: "bio",
+		},
+		{
+			sql:          "ALTER TABLE ONLY orders DROP CONSTRAINT IF EXISTS fk_user;",
+			expectedType: "DROP_CONSTRAINT",
+			targetTable:  "orders",
+		},
+		{
+			sql:          "ALTER TABLE ONLY orders ADD CONSTRAINT fk_user FOREIGN KEY (user_id) REFERENCES users(id);",
+			expectedType: "ADD_CONSTRAINT",
+			targetTable:  "orders",
+		},
+		{
+			sql:          "ALTER TABLE ONLY orders ADD FOREIGN KEY (user_id) REFERENCES users(id);",
+			expectedType: "GENERIC_DDL",
+		},
+		{
+			sql:          "ALTER TABLE IF EXISTS users ADD PRIMARY KEY (id);",
+			expectedType: "GENERIC_DDL",
+		},
+		{
+			sql:          "ALTER TABLE ONLY users ADD UNIQUE (email);",
+			expectedType: "GENERIC_DDL",
+		},
+		{
+			sql:          "ALTER TABLE ONLY users ADD CHECK (id > 0);",
+			expectedType: "GENERIC_DDL",
+		},
+		{
+			sql:          "ALTER TABLE users ADD PRIMARY KEY (id);",
+			expectedType: "GENERIC_DDL",
+		},
+		{
+			sql:          "ALTER TABLE ONLY users DROP PRIMARY KEY;",
+			expectedType: "GENERIC_DDL",
+		},
+		{
+			sql:          "ALTER TABLE ONLY users ADD UNIQUE(email);",
+			expectedType: "GENERIC_DDL",
+		},
+		{
+			sql:          "ALTER TABLE ONLY users ADD CHECK(id > 0);",
+			expectedType: "GENERIC_DDL",
+		},
+		{
+			sql:          "ALTER TABLE settings ADD COLUMN key TEXT;",
+			expectedType: "ADD_COLUMN",
+			targetTable:  "settings",
+			targetColumn: "key",
+		},
+		{
+			sql:          "ALTER TABLE settings DROP COLUMN IF EXISTS key;",
+			expectedType: "DROP_COLUMN",
+			targetTable:  "settings",
+			targetColumn: "key",
+		},
+		{
+			sql:          "ALTER TABLE ONLY users ALTER COLUMN email TYPE VARCHAR(320);",
+			expectedType: "ALTER_TYPE",
+			targetTable:  "users",
+			targetColumn: "email",
+		},
+		{
+			sql:          "ALTER TABLE IF EXISTS users RENAME COLUMN email TO contact_email;",
+			expectedType: "RENAME_COLUMN",
+			targetTable:  "users",
+			targetColumn: "email",
+		},
+		{
+			sql:          `ALTER TABLE ONLY users ADD COLUMN "primary" BOOLEAN;`,
+			expectedType: "ADD_COLUMN",
+			targetTable:  "users",
+			targetColumn: "primary",
+		},
+		{
 			sql:          "CREATE INDEX CONCURRENTLY idx_users_email ON users (email);",
 			expectedType: "ADD_INDEX",
 			targetTable:  "users",
@@ -123,6 +219,11 @@ func TestDDLParserOperations(t *testing.T) {
 		},
 		{
 			sql:          "ALTER TABLE orders DROP FOREIGN KEY fk_customer_id;",
+			expectedType: "DROP_CONSTRAINT",
+			targetTable:  "orders",
+		},
+		{
+			sql:          "ALTER TABLE IF EXISTS orders DROP FOREIGN KEY IF EXISTS fk_customer_id;",
 			expectedType: "DROP_CONSTRAINT",
 			targetTable:  "orders",
 		},

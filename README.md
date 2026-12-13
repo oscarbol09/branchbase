@@ -100,6 +100,11 @@ Use `branchbase <command> --help` or `-h` to see usage before any repository or 
 
 If `proxy.default_branch` is explicitly empty, `main`, `master`, and `default` all map to `connection.base_database`; other branches use a suffixed database name. Set `default_branch` explicitly for a custom base branch.
 
+The risk analyzer recognizes `IF EXISTS`, `IF NOT EXISTS`, and `ONLY` in
+`ALTER TABLE` statements. For example, the heuristic classifier rates
+`ALTER TABLE users DROP COLUMN IF EXISTS id` as `CRITICAL` when the database
+catalog shows a foreign key referencing `users.id`.
+
 Risk policy `exclude_paths` patterns ending in `/**` exclude that directory and
 its descendants. For example, `migrations/seeds/**` excludes
 `migrations/seeds/users/001.sql`, but not `migrations/seeds_archive/001.sql` or
