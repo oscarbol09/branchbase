@@ -111,6 +111,60 @@ func TestHeuristicClassifier(t *testing.T) {
 	})
 }
 
+func TestHeuristicClassifierAlterTableModifiers(t *testing.T) {
+	parser := NewDDLParser("postgres")
+	classifier := NewHeuristicClassifier()
+	tests := []struct {
+		sql        string
+		level      RiskLevel
+		touchesFKs bool
+	}{
+		{"ALTER TABLE users DROP COLUMN IF EXISTS id;", RiskCritical, true},
+		{"ALTER TABLE ONLY users DROP COLUMN IF EXISTS id;", RiskCritical, true},
+		{"ALTER TABLE users DROP COLUMN IF EXISTS email;", RiskHigh, false},
+		{"ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS bio TEXT;", RiskLow, false},
+		{"ALTER TABLE ONLY orders ADD FOREIGN KEY (user_id) REFERENCES users(id);", RiskHigh, false},
+		{"ALTER TABLE IF EXISTS users ADD PRIMARY KEY (id);", RiskHigh, false},
+		{"ALTER TABLE ONLY users ADD UNIQUE (email);", RiskHigh, false},
+		{"ALTER TABLE ONLY users ADD CHECK (id > 0);", RiskHigh, false},
+		{"ALTER TABLE ONLY users ADD UNIQUE(email);", RiskHigh, false},
+		{"ALTER TABLE settings ADD COLUMN key TEXT;", RiskLow, false},
+		{"ALTER TABLE settings DROP COLUMN IF EXISTS key;", RiskCritical, true},
+		{"ALTER TABLE ONLY users ADD CONSTRAINT users_email_key UNIQUE (email);", RiskMedium, false},
+		{`ALTER TABLE ONLY users ADD COLUMN "primary" BOOLEAN;`, RiskLow, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sql, func(t *testing.T) {
+			ops, err := parser.ParseDiff(tt.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			risk, err := classifier.Classify(t.Context(), ClassificationInput{
+				SQL:        tt.sql,
+				Engine:     "postgres",
+				Operations: ops,
+				TablesMetadata: map[string]*TableMetadata{
+					"users": {
+						Columns:    []string{"id", "email"},
+						InboundFKs: []ForeignKeyRef{{FromTable: "orders", FromColumn: "user_id", ToColumn: "id"}},
+					},
+					"settings": {
+						Columns:    []string{"key"},
+						InboundFKs: []ForeignKeyRef{{FromTable: "setting_values", FromColumn: "setting_key", ToColumn: "key"}},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if risk.Level != tt.level || risk.TouchesFKs != tt.touchesFKs {
+				t.Errorf("got %v, touches FKs %t, want %v, touches FKs %t (flags %v)",
+					risk.Level, risk.TouchesFKs, tt.level, tt.touchesFKs, risk.Flags)
+			}
+		})
+	}
+}
+
 func TestHeuristicClassifierUsesSQLKeywordBoundaries(t *testing.T) {
 	classifier := NewHeuristicClassifier()
 	ctx := context.Background()

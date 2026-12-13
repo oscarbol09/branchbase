@@ -18,22 +18,25 @@ func NewDDLParser(engine string) *DDLParser {
 	return &DDLParser{Engine: strings.ToLower(engine)}
 }
 
+// Keep the table name in the first capture group for every ALTER TABLE action.
+const alterTablePrefix = `(?i)^\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?([^\s;]+)\s+`
+
 var (
-	reDropTable     = regexp.MustCompile(`(?i)^\s*DROP\s+TABLE(?:\s+IF\s+EXISTS)?\s+([^\s;,]+)`)
-	reTruncate      = regexp.MustCompile(`(?i)^\s*TRUNCATE(?:\s+TABLE)?\s+([^\s;,]+)`)
-	reDropColumn    = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([^\s;]+)\s+DROP\s+(?:COLUMN\s+)?([^\s;,]+)`)
-	reAlterColType  = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([^\s;]+)\s+ALTER\s+(?:COLUMN\s+)?([^\s;]+)\s+TYPE\s+([^;,]+)`)
-	reModifyColumn  = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([^\s;]+)\s+MODIFY\s+(?:COLUMN\s+)?([^\s;,]+)`)
-	reChangeColumn  = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([^\s;]+)\s+CHANGE\s+(?:COLUMN\s+)?([^\s;]+)\s+([^\s;,]+)`)
-	reDropForeignKey= regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([^\s;]+)\s+DROP\s+FOREIGN\s+KEY\s+([^\s;,]+)`)
-	reDropConstraint= regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([^\s;]+)\s+DROP\s+CONSTRAINT\s+([^\s;,]+)`)
-	reDropIndex     = regexp.MustCompile(`(?i)^\s*DROP\s+INDEX(?:\s+IF\s+EXISTS)?\s+([^\s;,]+)`)
-	reCreateIndex   = regexp.MustCompile(`(?i)^\s*CREATE(?:\s+UNIQUE)?\s+INDEX(?:\s+CONCURRENTLY)?\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s;]+)\s+ON\s+([^\s;(]+)`)
-	reAddColumn     = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([^\s;]+)\s+ADD\s+(?:COLUMN\s+)?([^\s;,]+)`)
-	reCreateTable   = regexp.MustCompile(`(?i)^\s*CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+([^\s;(]+)`)
-	reAddConstraint = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([^\s;]+)\s+ADD\s+CONSTRAINT\s+([^\s;,]+)`)
-	reRenameColumn  = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([^\s;]+)\s+RENAME\s+(?:COLUMN\s+)?([^\s;]+)\s+TO\s+([^\s;,]+)`)
-	reRenameTable   = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([^\s;]+)\s+RENAME\s+TO\s+([^\s;,]+)`)
+	reDropTable      = regexp.MustCompile(`(?i)^\s*DROP\s+TABLE(?:\s+IF\s+EXISTS)?\s+([^\s;,]+)`)
+	reTruncate       = regexp.MustCompile(`(?i)^\s*TRUNCATE(?:\s+TABLE)?\s+([^\s;,]+)`)
+	reDropColumn     = regexp.MustCompile(alterTablePrefix + `DROP\s+(COLUMN\s+)?(?:IF\s+EXISTS\s+)?([^\s;,(]+)`)
+	reAlterColType   = regexp.MustCompile(alterTablePrefix + `ALTER\s+(?:COLUMN\s+)?([^\s;]+)\s+TYPE\s+([^;,]+)`)
+	reModifyColumn   = regexp.MustCompile(alterTablePrefix + `MODIFY\s+(?:COLUMN\s+)?([^\s;,]+)`)
+	reChangeColumn   = regexp.MustCompile(alterTablePrefix + `CHANGE\s+(?:COLUMN\s+)?([^\s;]+)\s+([^\s;,]+)`)
+	reDropForeignKey = regexp.MustCompile(alterTablePrefix + `DROP\s+FOREIGN\s+KEY\s+(?:IF\s+EXISTS\s+)?([^\s;,]+)`)
+	reDropConstraint = regexp.MustCompile(alterTablePrefix + `DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?([^\s;,]+)`)
+	reDropIndex      = regexp.MustCompile(`(?i)^\s*DROP\s+INDEX(?:\s+IF\s+EXISTS)?\s+([^\s;,]+)`)
+	reCreateIndex    = regexp.MustCompile(`(?i)^\s*CREATE(?:\s+UNIQUE)?\s+INDEX(?:\s+CONCURRENTLY)?\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s;]+)\s+ON\s+([^\s;(]+)`)
+	reAddColumn      = regexp.MustCompile(alterTablePrefix + `ADD\s+(COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?([^\s;,(]+)`)
+	reCreateTable    = regexp.MustCompile(`(?i)^\s*CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+([^\s;(]+)`)
+	reAddConstraint  = regexp.MustCompile(alterTablePrefix + `ADD\s+CONSTRAINT\s+([^\s;,]+)`)
+	reRenameColumn   = regexp.MustCompile(alterTablePrefix + `RENAME\s+(?:COLUMN\s+)?([^\s;]+)\s+TO\s+([^\s;,]+)`)
+	reRenameTable    = regexp.MustCompile(alterTablePrefix + `RENAME\s+TO\s+([^\s;,]+)`)
 )
 
 // StripCommentsAndTransactions removes SQL comments without changing quoted bodies.
@@ -272,14 +275,39 @@ func isIgnoredStatement(stmt string) bool {
 	}
 }
 
+// tableClauseKeywords start ALTER TABLE ADD or DROP clauses that are not column names.
+var tableClauseKeywords = map[string]bool{
+	"CHECK":      true,
+	"CONSTRAINT": true,
+	"EXCLUDE":    true,
+	"FOREIGN":    true,
+	"FULLTEXT":   true,
+	"INDEX":      true,
+	"KEY":        true,
+	"PARTITION":  true,
+	"PRIMARY":    true,
+	"SPATIAL":    true,
+	"UNIQUE":     true,
+}
+
+// isTableClauseKeyword reports whether an ADD or DROP target is a clause keyword
+// rather than a column. After an explicit COLUMN keyword, or when quoted as in
+// "primary", the target is always a column name.
+func isTableClauseKeyword(columnKeyword, raw string) bool {
+	if columnKeyword != "" || strings.ContainsAny(raw, "\"'`") {
+		return false
+	}
+	return tableClauseKeywords[strings.ToUpper(strings.TrimSpace(raw))]
+}
+
 // CleanIdentifier strips quotes or schema prefixes (e.g. `public."users"` -> `users`).
 func CleanIdentifier(raw string) string {
 	raw = strings.TrimSpace(raw)
-	raw = strings.Trim(raw, `"'` + "`")
+	raw = strings.Trim(raw, `"'`+"`")
 	if idx := strings.LastIndex(raw, "."); idx != -1 {
 		raw = raw[idx+1:]
 	}
-	return strings.Trim(raw, `"'` + "`")
+	return strings.Trim(raw, `"'`+"`")
 }
 
 // ParseDiff parses all SQL statements and classifies individual DDL operations.
@@ -339,9 +367,9 @@ func (p *DDLParser) classifyStatement(stmt string, line int) DDLOperation {
 	}
 
 	// 5. DROP COLUMN
-	if m := reDropColumn.FindStringSubmatch(trimmed); len(m) > 2 {
-		col := CleanIdentifier(m[2])
-		if !strings.EqualFold(col, "FOREIGN") && !strings.EqualFold(col, "CONSTRAINT") && !strings.EqualFold(col, "INDEX") && !strings.EqualFold(col, "KEY") {
+	if m := reDropColumn.FindStringSubmatch(trimmed); len(m) > 3 {
+		col := CleanIdentifier(m[3])
+		if !isTableClauseKeyword(m[2], m[3]) {
 			return DDLOperation{
 				Type:         "DROP_COLUMN",
 				TargetTable:  CleanIdentifier(m[1]),
@@ -436,12 +464,13 @@ func (p *DDLParser) classifyStatement(stmt string, line int) DDLOperation {
 		}
 	}
 
-	// 12. ADD COLUMN
-	if m := reAddColumn.FindStringSubmatch(trimmed); len(m) > 2 {
+	// 12. ADD COLUMN. Unnamed table constraints such as ADD PRIMARY KEY fall
+	// through to GENERIC_DDL so they still get a manual-review HIGH rating.
+	if m := reAddColumn.FindStringSubmatch(trimmed); len(m) > 3 && !isTableClauseKeyword(m[2], m[3]) {
 		return DDLOperation{
 			Type:         "ADD_COLUMN",
 			TargetTable:  CleanIdentifier(m[1]),
-			TargetColumn: CleanIdentifier(m[2]),
+			TargetColumn: CleanIdentifier(m[3]),
 			RawSQL:       trimmed,
 			LineNumber:   line,
 		}
