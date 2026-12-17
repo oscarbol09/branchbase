@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -48,10 +50,10 @@ func TestRunCompletionScripts(t *testing.T) {
 	t.Parallel()
 
 	cases := map[string][]string{
-		"bash":       {"complete -F _branchbase branchbase", "__complete switch", "doctor", "__complete commands"},
-		"zsh":        {"#compdef branchbase", "doctor", "__complete switch"},
-		"fish":       {"complete -c branchbase", "doctor", "__branchbase_complete_switch"},
-		"powershell": {"Register-ArgumentCompleter", "doctor", "__complete switch"},
+		"bash":       {"complete -F _branchbase branchbase", "__complete switch", "doctor", "__complete commands", "risk)", "analyze check", "--github", "--policy", "--branch", "--offline", "--json", "--force"},
+		"zsh":        {"#compdef branchbase", "doctor", "__complete switch", "risk:", "analyze check", "--github", "--policy", "--branch", "--offline", "--json", "--force"},
+		"fish":       {"complete -c branchbase", "doctor", "__branchbase_complete_switch", "-a risk", "analyze check", "-l github", "-l policy", "-l branch", "-l offline", "-l json", "-l force"},
+		"powershell": {"Register-ArgumentCompleter", "doctor", "__complete switch", "'risk'", "'analyze','check'", "'--github'", "'--policy'", "'--branch'", "'--offline'", "'--json'", "'--force'"},
 	}
 
 	for shell, needles := range cases {
@@ -97,6 +99,9 @@ func TestRunCompleteCommands(t *testing.T) {
 		t.Fatalf("writeComplete: %v", err)
 	}
 	out := buf.String()
+	if !slices.Contains(strings.Fields(out), "risk") {
+		t.Error("commands completion missing risk")
+	}
 	for _, cmd := range completionRootCommands {
 		found := false
 		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -108,6 +113,94 @@ func TestRunCompleteCommands(t *testing.T) {
 		if !found {
 			t.Fatalf("commands completion missing %q\n%s", cmd, out)
 		}
+	}
+}
+
+func TestBashRiskCompletion(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not on PATH")
+	}
+
+	var script bytes.Buffer
+	if err := writeCompletionScript(&script, []string{"bash"}); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name  string
+		words []string
+		want  []string
+	}{
+		{"root fallback", []string{"ri"}, []string{"risk"}},
+		{"actions", []string{"risk", ""}, []string{"analyze", "check"}},
+		{"analyze flags", []string{"risk", "analyze", "migration.sql", "--"}, []string{"--offline", "--json", "--github"}},
+		{"check flags", []string{"risk", "check", "--"}, []string{"--offline", "--json", "--policy", "--branch", "--force"}},
+		{"check short flag", []string{"risk", "check", "-f"}, []string{"-f"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Force the script's fallback for root completion without consulting a repository.
+			program := "branchbase() { return 1; }\n" + script.String() + `
+COMP_WORDS=(branchbase "$@")
+COMP_CWORD=$#
+_branchbase
+printf '%s\n' "${COMPREPLY[@]}"
+`
+			cmd := exec.Command(bash, append([]string{"--noprofile", "--norc", "-c", program, "completion-test"}, tt.words...)...)
+			cmd.Dir = t.TempDir()
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("bash completion: %v\n%s", err, out)
+			}
+			got := strings.Fields(string(out))
+			slices.Sort(got)
+			slices.Sort(tt.want)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("completions = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFishRiskCompletion(t *testing.T) {
+	fish, err := exec.LookPath("fish")
+	if err != nil {
+		t.Skip("fish not on PATH")
+	}
+	var script bytes.Buffer
+	if err := writeCompletionScript(&script, []string{"fish"}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "branchbase.fish")
+	if err := os.WriteFile(path, script.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct{ line, want, unwanted string }{
+		{"branchbase ri", "risk", ""},
+		{"branchbase risk an", "analyze", "check"},
+		{"branchbase risk ", "check", "--force"},
+		{"branchbase risk analyze migration.sql --", "--github", "--force"},
+		{"branchbase risk check --branch analyze --", "--force", "--github"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.line, func(t *testing.T) {
+			cmd := exec.Command(fish, "--no-config", "-c", "source $argv[1]; complete -C $argv[2]", path, tt.line)
+			cmd.Dir = filepath.Dir(path)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("fish completion: %v\n%s", err, out)
+			}
+			var got []string
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				word, _, _ := strings.Cut(line, "\t")
+				got = append(got, word)
+			}
+			if !slices.Contains(got, tt.want) || (tt.unwanted != "" && slices.Contains(got, tt.unwanted)) {
+				t.Errorf("completions = %v, want %q without %q", got, tt.want, tt.unwanted)
+			}
+		})
 	}
 }
 
