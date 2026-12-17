@@ -96,6 +96,8 @@ Use `branchbase <command> --help` or `-h` to see usage before any repository or 
 | `branchbase prune [--dry-run] [--force]` | Reconcile merged/orphaned branches and safely delete corresponding databases |
 | `branchbase version` | Print the current BranchBase version, author, and repository URL |
 
+Regenerate your shell's completion script to get suggestions for `risk analyze`, `risk check`, and their flags.
+
 `prune` checks the local default branch first, then `origin/<default-branch>` if the local ref is absent (for example in CI and worktrees).
 
 If `proxy.default_branch` is explicitly empty, `main`, `master`, and `default` all map to `connection.base_database`; other branches use a suffixed database name. Set `default_branch` explicitly for a custom base branch.
