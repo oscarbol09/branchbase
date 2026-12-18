@@ -41,8 +41,6 @@ type Server struct {
 	activeMu        sync.Mutex
 	branchCheckMu   sync.Mutex
 	branchChecks    map[string]struct{}
-	provisionedMu   sync.RWMutex
-	provisioned     map[string]struct{}
 	tlsConfig       *tls.Config
 	drainTimeout    time.Duration
 }
@@ -62,7 +60,6 @@ func NewServer(cfg *config.Config, repoPath string, drv driver.Driver) *Server {
 		activeConns:     make(map[net.Conn]struct{}),
 		connectionSlots: make(chan struct{}, maxConcurrentConnections),
 		branchChecks:    make(map[string]struct{}),
-		provisioned:     make(map[string]struct{}),
 		drainTimeout:    500 * time.Millisecond,
 	}
 }
@@ -237,13 +234,17 @@ func (s *Server) removeActiveConn(c net.Conn) {
 	delete(s.activeConns, c)
 }
 
+func logCloseError(what string, err error) {
+	if err != nil && !errors.Is(err, net.ErrClosed) {
+		fmt.Fprintf(os.Stderr, "failed to close %s: %v\n", what, err)
+	}
+}
+
 func (s *Server) closeActiveConns() {
 	s.activeMu.Lock()
 	defer s.activeMu.Unlock()
 	for c := range s.activeConns {
-		if err := c.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "failed to close c: %v\n", err)
-		}
+		logCloseError("c", c.Close())
 	}
 }
 
@@ -276,9 +277,7 @@ func (s *Server) acceptLoop(ctx context.Context) {
 			l := s.listener
 			s.mu.Unlock()
 			if l != nil {
-				if err := l.Close(); err != nil {
-					fmt.Fprintf(os.Stderr, "failed to close l: %v\n", err)
-				}
+				logCloseError("l", l.Close())
 			}
 		case <-stopWait:
 		}
@@ -318,9 +317,7 @@ func (s *Server) acceptLoop(ctx context.Context) {
 		select {
 		case s.connectionSlots <- struct{}{}:
 		default:
-			if err := clientConn.Close(); err != nil {
-				fmt.Fprintf(os.Stderr, "failed to close clientConn: %v\n", err)
-			}
+			logCloseError("clientConn", clientConn.Close())
 			continue
 		}
 
@@ -337,27 +334,11 @@ func (s *Server) ensureBranchExists(ctx context.Context, targetBranch, defaultBr
 		return nil
 	}
 
-	// Fast-path: check in-memory cache without locking or driver query
-	s.provisionedMu.RLock()
-	if _, ok := s.provisioned[targetBranch]; ok {
-		s.provisionedMu.RUnlock()
-		return nil
-	}
-	s.provisionedMu.RUnlock()
-
-	// Slow-path: acquire keyed lock per target branch
+	// Serialize provisioning per target branch.
 	if s.keyLock != nil {
 		unlock := s.keyLock.Lock(targetBranch)
 		defer unlock()
 	}
-
-	// Double-check under lock
-	s.provisionedMu.RLock()
-	if _, ok := s.provisioned[targetBranch]; ok {
-		s.provisionedMu.RUnlock()
-		return nil
-	}
-	s.provisionedMu.RUnlock()
 
 	if ctx == nil {
 		ctx = context.Background()
@@ -376,9 +357,6 @@ func (s *Server) ensureBranchExists(ctx context.Context, targetBranch, defaultBr
 		log.Printf("[BranchBase Proxy] ✅ JIT provisioned database for branch %q", targetBranch)
 	}
 
-	s.provisionedMu.Lock()
-	s.provisioned[targetBranch] = struct{}{}
-	s.provisionedMu.Unlock()
 	return nil
 }
 
@@ -421,17 +399,13 @@ func (s *Server) handleConnection(clientConn net.Conn) {
 	defer func() { <-s.connectionSlots }()
 	rawClientConn := clientConn
 	if err := rawClientConn.SetDeadline(time.Now().Add(startupTimeout)); err != nil {
-		if err := rawClientConn.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "failed to close rawClientConn: %v\n", err)
-		}
+		logCloseError("rawClientConn", rawClientConn.Close())
 		return
 	}
 	s.addActiveConn(rawClientConn)
 	defer func() {
 		s.removeActiveConn(rawClientConn)
-		if err := rawClientConn.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "failed to close rawClientConn: %v\n", err)
-		}
+		logCloseError("rawClientConn", rawClientConn.Close())
 	}()
 
 	// 1. Resolve active Git branch (Fail-Closed)
@@ -484,9 +458,7 @@ func (s *Server) handleConnection(clientConn net.Conn) {
 	s.addActiveConn(backendConn)
 	defer func() {
 		s.removeActiveConn(backendConn)
-		if err := backendConn.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "failed to close backendConn: %v\n", err)
-		}
+		logCloseError("backendConn", backendConn.Close())
 	}()
 
 	// 3. Database Wire Protocol Handshake Inspection & Rewriting
@@ -578,9 +550,7 @@ func (s *Server) handleConnection(clientConn net.Conn) {
 			s.addActiveConn(tlsConn)
 			defer func() {
 				s.removeActiveConn(tlsConn)
-				if err := tlsConn.Close(); err != nil {
-					fmt.Fprintf(os.Stderr, "failed to close tlsConn: %v\n", err)
-				}
+				logCloseError("tlsConn", tlsConn.Close())
 			}()
 			clientConn = tlsConn
 			packet, err = pgwire.ReadStartupPacket(clientConn)
@@ -634,11 +604,7 @@ func (s *Server) pipeConnections(clientConn, backendConn net.Conn) {
 	}()
 
 	<-errc
-	if err := clientConn.Close(); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to close clientConn: %v\n", err)
-	}
-	if err := backendConn.Close(); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to close backendConn: %v\n", err)
-	}
+	logCloseError("clientConn", clientConn.Close())
+	logCloseError("backendConn", backendConn.Close())
 	<-errc
 }

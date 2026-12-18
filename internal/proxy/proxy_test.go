@@ -295,28 +295,55 @@ func TestProxyEnsureBranchExists_AlreadyExists(t *testing.T) {
 	}
 }
 
-func TestProxyEnsureBranchExists_FastPath(t *testing.T) {
+func TestProxyEnsureBranchExists_RechecksDriver(t *testing.T) {
 	cfg := config.DefaultConfig()
 	drv := newMockDriver()
-	drv.branches["feature-cached"] = true
+	drv.branches["feature-existing"] = true
 
 	srv := NewServer(&cfg, t.TempDir(), drv)
 	ctx := context.Background()
 
-	// First call should check driver
-	if err := srv.ensureBranchExists(ctx, "feature-cached", "main"); err != nil {
+	if err := srv.ensureBranchExists(ctx, "feature-existing", "main"); err != nil {
 		t.Fatalf("first call failed: %v", err)
 	}
 	if drv.existsCalls != 1 {
 		t.Fatalf("expected 1 exists call on first check, got %d", drv.existsCalls)
 	}
 
-	// Second call should hit in-memory Fast-Path cache without querying driver
-	if err := srv.ensureBranchExists(ctx, "feature-cached", "main"); err != nil {
+	if err := srv.ensureBranchExists(ctx, "feature-existing", "main"); err != nil {
 		t.Fatalf("second call failed: %v", err)
 	}
-	if drv.existsCalls != 1 {
-		t.Fatalf("expected fast-path to prevent second driver check, but existsCalls was %d", drv.existsCalls)
+	if drv.existsCalls != 2 {
+		t.Fatalf("expected second driver check, got %d exists calls", drv.existsCalls)
+	}
+}
+
+func TestProxyEnsureBranchExists_ReprovisionsDroppedBranch(t *testing.T) {
+	cfg := config.DefaultConfig()
+	drv := newMockDriver()
+
+	srv := NewServer(&cfg, t.TempDir(), drv)
+	ctx := context.Background()
+
+	if err := srv.ensureBranchExists(ctx, "feature-pruned", "main"); err != nil {
+		t.Fatalf("first call failed: %v", err)
+	}
+	if drv.createCalls != 1 {
+		t.Fatalf("expected 1 CreateBranch call, got %d", drv.createCalls)
+	}
+
+	if err := drv.DeleteBranch(ctx, "feature-pruned"); err != nil {
+		t.Fatalf("DeleteBranch failed: %v", err)
+	}
+
+	if err := srv.ensureBranchExists(ctx, "feature-pruned", "main"); err != nil {
+		t.Fatalf("second call failed: %v", err)
+	}
+	if drv.createCalls != 2 {
+		t.Fatalf("expected dropped branch to be re-provisioned, got %d CreateBranch calls", drv.createCalls)
+	}
+	if !drv.branches["feature-pruned"] {
+		t.Fatal("expected feature-pruned to exist after re-provisioning")
 	}
 }
 
@@ -1119,5 +1146,54 @@ func TestProxyHandleConnection_GSSENCRequest(t *testing.T) {
 				t.Fatal("timed out waiting for backend startup packet")
 			}
 		})
+	}
+}
+
+type errClosedConn struct{ net.Conn }
+
+func (c errClosedConn) Close() error { return net.ErrClosed }
+
+type eofErrClosedConn struct{ net.Conn }
+
+func (c eofErrClosedConn) Read(p []byte) (int, error)  { return 0, io.EOF }
+func (c eofErrClosedConn) Write(p []byte) (int, error) { return len(p), nil }
+func (c eofErrClosedConn) Close() error                { return net.ErrClosed }
+
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stderr = w
+	defer func() { os.Stderr = old }()
+	fn()
+	_ = w.Close()
+	out, _ := io.ReadAll(r)
+	_ = r.Close()
+	return string(out)
+}
+
+func TestProxyCloseActiveConns_IgnoresNetErrClosed(t *testing.T) {
+	cfg := config.DefaultConfig()
+	srv := NewServer(&cfg, t.TempDir(), nil)
+	srv.addActiveConn(errClosedConn{})
+
+	out := captureStderr(t, func() { srv.closeActiveConns() })
+	if out != "" {
+		t.Fatalf("expected no stderr for net.ErrClosed, got %q", out)
+	}
+}
+
+func TestProxyPipeConnections_IgnoresNetErrClosed(t *testing.T) {
+	cfg := config.DefaultConfig()
+	srv := NewServer(&cfg, t.TempDir(), nil)
+
+	out := captureStderr(t, func() {
+		srv.pipeConnections(eofErrClosedConn{}, eofErrClosedConn{})
+	})
+	if out != "" {
+		t.Fatalf("expected no stderr for net.ErrClosed, got %q", out)
 	}
 }
