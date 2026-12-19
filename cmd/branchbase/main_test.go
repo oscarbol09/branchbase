@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/branchbase/branchbase/internal/config"
+	"github.com/branchbase/branchbase/internal/risk"
 	"github.com/branchbase/branchbase/internal/tui"
 )
 
@@ -955,6 +958,67 @@ func TestRiskHonorsCustomConfig(t *testing.T) {
 			t.Fatalf("stderr %q", stderr.String())
 		}
 	})
+}
+
+func TestRiskCheckMigrationRoots(t *testing.T) {
+	bin := buildBranchbase(t)
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	defaults := []string{
+		"database/migrations", "src/migrations", "db/migrate", "alembic/versions",
+		"internal/database/migrations", "prisma/migrations",
+	}
+	custom := "módulo/versions/v1"
+	for i, root := range append(defaults, custom, "db/migrate_old", "módulo/versions_old") {
+		file := filepath.Join(dir, filepath.FromSlash(root), "001.sql")
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sql := fmt.Sprintf("DROP TABLE users_%d;\n", i)
+		if err := os.WriteFile(file, []byte(sql), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitIn(t, dir, "add", "database")
+
+	for _, tc := range []struct {
+		name   string
+		policy string
+		want   []string
+	}{
+		{"default roots", "", defaults},
+		{"custom roots", "migration_roots: [./módulo/versions/, módulo/versions/v1]", []string{custom}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"risk", "check", "--offline", "--json"}
+			if tc.policy != "" {
+				policy := filepath.Join(t.TempDir(), "policy.yml")
+				if err := os.WriteFile(policy, []byte(tc.policy), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--policy", policy)
+			}
+			cmd := exec.Command(bin, args...)
+			cmd.Dir = dir
+			out, err := cmd.Output()
+			if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 {
+				t.Fatalf("expected risk check to block, got %v: %s", err, out)
+			}
+			var report risk.AnalysisReport
+			if err := json.Unmarshal(out, &report); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, migration := range report.Migrations {
+				got = append(got, filepath.ToSlash(filepath.Dir(migration.File)))
+			}
+			slices.Sort(got)
+			slices.Sort(tc.want)
+			if !report.Blocked || !slices.Equal(got, tc.want) {
+				t.Fatalf("blocked = %v, migration directories = %v, want true and %v", report.Blocked, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestRiskCheckJSONKeepsStdoutClean(t *testing.T) {

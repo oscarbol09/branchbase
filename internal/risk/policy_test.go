@@ -33,6 +33,16 @@ func TestPolicyPathExclusion(t *testing.T) {
 	}
 }
 
+func TestValidateMigrationRoots(t *testing.T) {
+	for _, roots := range [][]string{nil, {""}, {"   "}, {"../outside"}, {"/absolute"}} {
+		p := DefaultPolicy()
+		p.MigrationRoots = roots
+		if err := p.Validate(); err == nil {
+			t.Errorf("expected invalid migration_roots %q to fail validation", roots)
+		}
+	}
+}
+
 func TestPolicyMatchesAlwaysCritical(t *testing.T) {
 	p := DefaultPolicy()
 

@@ -25,6 +25,7 @@ type RiskPolicy struct {
 	ConfidenceThreshold float64                 `yaml:"confidence_threshold"`
 	OnJevUnavailable    string                  `yaml:"on_jev_unavailable"`
 	AlwaysCritical      []string                `yaml:"always_critical"`
+	MigrationRoots      []string                `yaml:"migration_roots"`
 	ExcludePaths        []string                `yaml:"exclude_paths"`
 	ReportFormat        string                  `yaml:"report_format"`
 	SaveReport          string                  `yaml:"save_report"`
@@ -47,6 +48,11 @@ func DefaultPolicy() *RiskPolicy {
 			"TRUNCATE",
 			"DROP DATABASE",
 			"DROP SCHEMA",
+		},
+		MigrationRoots: []string{
+			"migrations", "db/migrations", "sql", "migration", "prisma/migrations",
+			"database/migrations", "src/migrations", "db/migrate", "alembic/versions",
+			"internal/database/migrations",
 		},
 		ExcludePaths: []string{
 			"migrations/seeds/**",
@@ -89,6 +95,15 @@ func LoadPolicy(repoRoot, customPath string) (*RiskPolicy, error) {
 func (p *RiskPolicy) Validate() error {
 	if p.ConfidenceThreshold < 0 || p.ConfidenceThreshold > 1.0 {
 		return fmt.Errorf("confidence_threshold must be between 0.0 and 1.0, got %f", p.ConfidenceThreshold)
+	}
+
+	if len(p.MigrationRoots) == 0 {
+		return fmt.Errorf("migration_roots must contain at least one directory")
+	}
+	for _, root := range p.MigrationRoots {
+		if strings.TrimSpace(root) == "" || !filepath.IsLocal(root) {
+			return fmt.Errorf("migration_roots must be repository-relative directories, got %q", root)
+		}
 	}
 
 	validActions := map[string]bool{

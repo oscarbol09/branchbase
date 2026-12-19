@@ -918,7 +918,7 @@ func runHookTrigger(cwd string, args []string, configPath ...string) {
 		Engine:       cfg.Driver,
 		Introspector: introspector,
 	}); err == nil {
-		migrationFiles, err := changedMigrationFiles(cwd, defaultBranch)
+		migrationFiles, err := changedMigrationFiles(cwd, defaultBranch, analyzer)
 		if err == nil && len(migrationFiles) > 0 {
 			var assessedRisks []risk.MigrationRisk
 			for _, migrationFile := range migrationFiles {
