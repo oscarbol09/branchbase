@@ -105,6 +105,10 @@ its descendants. For example, `migrations/seeds/**` excludes
 `migrations/seeds/users/001.sql`, but not `migrations/seeds_archive/001.sql` or
 `migrations/seeds.sql`; those paths still undergo risk assessment.
 
+For PostgreSQL migrations, `risk analyze` and `risk check` keep semicolons
+inside `$$...$$` or `$tag$...$tag$` in the same statement. Positional parameters
+such as `$1` and `$2` leave the next statement visible to the risk checks.
+
 ---
 
 ## Repository Structure
