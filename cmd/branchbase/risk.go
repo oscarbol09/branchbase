@@ -140,7 +140,7 @@ func resolveIntrospector(cfg *config.Config, schemaBranch string) (risk.SchemaIn
 	return risk.NewMockIntrospector(), func() {}
 }
 
-func changedMigrationFiles(repoRoot, defaultBranch string) ([]string, error) {
+func changedMigrationFiles(repoRoot, defaultBranch string, analyzer *risk.RiskAnalyzer) ([]string, error) {
 	if strings.TrimSpace(defaultBranch) == "" {
 		defaultBranch = "main"
 	}
@@ -160,30 +160,24 @@ func changedMigrationFiles(repoRoot, defaultBranch string) ([]string, error) {
 		return nil, fmt.Errorf("cannot find merge base with %q: %w", baseRef, err)
 	}
 	mergeBaseHash := strings.TrimSpace(string(mergeBase))
-	changed, err := exec.Command("git", "-C", repoRoot, "diff", "--name-only", "--diff-filter=ACMR", mergeBaseHash, "--", "*.sql").Output()
+	changed, err := exec.Command("git", "-C", repoRoot, "diff", "-z", "--name-only", "--diff-filter=ACMR", mergeBaseHash, "--", "*.sql").Output()
 	if err != nil {
 		return nil, fmt.Errorf("cannot list changed SQL files: %w", err)
 	}
-	untracked, err := exec.Command("git", "-C", repoRoot, "ls-files", "--others", "--exclude-standard", "--", "*.sql").Output()
+	untracked, err := exec.Command("git", "-C", repoRoot, "ls-files", "-z", "--others", "--exclude-standard", "--", "*.sql").Output()
 	if err != nil {
 		return nil, fmt.Errorf("cannot list untracked SQL files: %w", err)
 	}
 
 	unique := make(map[string]struct{})
 	var files []string
-	for _, line := range strings.Split(string(changed)+"\n"+string(untracked), "\n") {
-		path := filepath.ToSlash(strings.TrimSpace(line))
+	for _, path := range strings.Split(string(changed)+string(untracked), "\x00") {
 		if path == "" {
 			continue
 		}
-		for _, root := range []string{"migrations/", "db/migrations/", "sql/", "migration/", "prisma/migrations/"} {
-			if strings.HasPrefix(path, root) {
-				if _, exists := unique[path]; !exists {
-					unique[path] = struct{}{}
-					files = append(files, filepath.FromSlash(path))
-				}
-				break
-			}
+		if _, exists := unique[path]; !exists && analyzer.IsMigrationPath(path) {
+			unique[path] = struct{}{}
+			files = append(files, filepath.FromSlash(path))
 		}
 	}
 	sort.Strings(files)
@@ -328,7 +322,7 @@ func runRiskCheck(cwd, branchName, policyPath string, force, offline, jsonOutput
 		os.Exit(2)
 	}
 
-	migrationFiles, err := changedMigrationFiles(cwd, defaultBranch)
+	migrationFiles, err := changedMigrationFiles(cwd, defaultBranch, analyzer)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to identify pending migrations: %v\n", err)
 		os.Exit(3)

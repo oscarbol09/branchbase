@@ -100,6 +100,22 @@ Use `branchbase <command> --help` or `-h` to see usage before any repository or 
 
 If `proxy.default_branch` is explicitly empty, `main`, `master`, and `default` all map to `connection.base_database`; other branches use a suffixed database name. Set `default_branch` explicitly for a custom base branch.
 
+`branchbase risk check` and the branch switch hook look for changed and untracked
+`.sql` files under `migrations/`, `db/migrations/`, `sql/`, `migration/`,
+`prisma/migrations/`, `database/migrations/`, `src/migrations/`, `db/migrate/`,
+`alembic/versions/` and `internal/database/migrations/`.
+
+To replace this list, set `migration_roots` in `.branchbase/risk-policy.yml`
+or the policy passed to `risk check --policy`. Use a non-empty list of directories
+relative to the repository root. Include any default directories you want to keep.
+Use `.` to check SQL files across the repository.
+
+```yaml
+migration_roots:
+  - migrations/
+  - services/billing/schema/
+```
+
 Risk policy `exclude_paths` patterns ending in `/**` exclude that directory and
 its descendants. For example, `migrations/seeds/**` excludes
 `migrations/seeds/users/001.sql`, but not `migrations/seeds_archive/001.sql` or

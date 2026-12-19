@@ -88,6 +88,18 @@ func NewRiskAnalyzer(opts AnalyzeOptions) (*RiskAnalyzer, error) {
 	}, nil
 }
 
+// IsMigrationPath reports whether a repository-relative SQL path falls under a policy root.
+func (a *RiskAnalyzer) IsMigrationPath(path string) bool {
+	path = filepath.ToSlash(path)
+	for _, root := range a.policy.MigrationRoots {
+		dir := filepath.ToSlash(filepath.Clean(root))
+		if dir == "." || strings.HasPrefix(path, dir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // AnalyzeSQL assesses a single SQL payload against cache, introspector, classifier, and policy.
 func (a *RiskAnalyzer) AnalyzeSQL(ctx context.Context, fileName, sqlContent string) (*MigrationRisk, error) {
 	// 1. Check path exclusion

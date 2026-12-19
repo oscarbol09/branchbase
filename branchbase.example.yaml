@@ -46,3 +46,9 @@ strategy:
   # Maximum number of branch databases allowed simultaneously (safeguard against disk exhaustion)
   max_branch_databases: 10
 
+# Configure SQL migration discovery separately in .branchbase/risk-policy.yml.
+# This example replaces the default directories for risk check and the branch switch hook:
+# migration_roots:
+#   - migrations/
+#   - services/billing/schema/
+
