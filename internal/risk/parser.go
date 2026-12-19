@@ -36,6 +36,37 @@ var (
 	reRenameTable   = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([^\s;]+)\s+RENAME\s+TO\s+([^\s;,]+)`)
 )
 
+// postgresDollarQuoteEnd returns the offset after a complete dollar-quoted
+// string at start, or -1 if the dollar sign is not an opening delimiter.
+func postgresDollarQuoteEnd(sql string, start int) int {
+	// PostgreSQL permits non-ASCII bytes in unquoted identifiers. A tag
+	// follows the same rules, except that it cannot contain another '$'.
+	isStart := func(b byte) bool {
+		return b == '_' || b >= 0x80 || ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z')
+	}
+	isDigit := func(b byte) bool { return '0' <= b && b <= '9' }
+	if start > 0 && (isStart(sql[start-1]) || isDigit(sql[start-1]) || sql[start-1] == '$') {
+		return -1 // Part of an identifier, e.g. price$usd$net.
+	}
+
+	end := start + 1
+	if end < len(sql) && isDigit(sql[end]) {
+		return -1 // Positional parameter, e.g. $1.
+	}
+	for end < len(sql) && (isStart(sql[end]) || isDigit(sql[end])) {
+		end++
+	}
+	if end == len(sql) || sql[end] != '$' {
+		return -1
+	}
+	tag := sql[start : end+1]
+	closeAt := strings.Index(sql[end+1:], tag)
+	if closeAt < 0 {
+		return -1
+	}
+	return end + 1 + closeAt + len(tag)
+}
+
 // StripCommentsAndTransactions removes SQL comments without changing quoted bodies.
 // Uses PostgreSQL dialect by default (supporting nested block comments).
 func StripCommentsAndTransactions(sql string) string {
@@ -119,18 +150,10 @@ func StripCommentsAndTransactionsForEngine(sql string, engine string) string {
 		}
 
 		if isPostgres && sql[i] == '$' {
-			end := i + 1
-			for end < len(sql) && (sql[end] == '_' || (sql[end] >= 'a' && sql[end] <= 'z') || (sql[end] >= 'A' && sql[end] <= 'Z') || (sql[end] >= '0' && sql[end] <= '9')) {
-				end++
-			}
-			if end < len(sql) && sql[end] == '$' {
-				tag := sql[i : end+1]
-				if closeAt := strings.Index(sql[end+1:], tag); closeAt >= 0 {
-					closeAt += end + 1 + len(tag)
-					out.WriteString(sql[i:closeAt])
-					i = closeAt
-					continue
-				}
+			if end := postgresDollarQuoteEnd(sql, i); end >= 0 {
+				out.WriteString(sql[i:end])
+				i = end
+				continue
 			}
 		}
 		if sql[i] == '\'' || sql[i] == '"' || sql[i] == '`' {
@@ -180,77 +203,40 @@ func SplitStatementsForEngine(sql string, engine string) []string {
 	inSingleQuote := false
 	inDoubleQuote := false
 	inBacktickQuote := false
-	inDollarQuote := false
-	var dollarTag string
 	isPostgres := strings.EqualFold(engine, "postgres") || strings.EqualFold(engine, "postgresql") || engine == ""
 
-	runes := []rune(cleaned)
-	n := len(runes)
-
-	for i := 0; i < n; i++ {
-		r := runes[i]
-
-		// Handle PostgreSQL Dollar Quotes $$ or $tag$
-		if isPostgres && !inSingleQuote && !inDoubleQuote && !inBacktickQuote {
-			if r == '$' {
-				if inDollarQuote {
-					// Check if closing tag matches
-					tagEnd := i
-					for tagEnd < n && runes[tagEnd] != '$' {
-						tagEnd++
-					}
-					// If we find closing delimiter
-					if tagEnd < n && runes[tagEnd] == '$' {
-						candidateTag := string(runes[i : tagEnd+1])
-						if candidateTag == dollarTag {
-							inDollarQuote = false
-							dollarTag = ""
-							current.WriteString(candidateTag)
-							i = tagEnd
-							continue
-						}
-					}
-				} else {
-					// Check opening tag
-					tagEnd := i + 1
-					for tagEnd < n && runes[tagEnd] != '$' && tagEnd-i < 30 {
-						tagEnd++
-					}
-					if tagEnd < n && runes[tagEnd] == '$' {
-						dollarTag = string(runes[i : tagEnd+1])
-						inDollarQuote = true
-						current.WriteString(dollarTag)
-						i = tagEnd
-						continue
-					}
-				}
-			}
-		}
-
-		if !inDollarQuote {
-			if r == '\\' && inSingleQuote && i+1 < n {
-				current.WriteRune(r)
-				i++
-				current.WriteRune(runes[i])
+	for i := 0; i < len(cleaned); i++ {
+		r := cleaned[i]
+		if isPostgres && r == '$' && !inSingleQuote && !inDoubleQuote && !inBacktickQuote {
+			if end := postgresDollarQuoteEnd(cleaned, i); end >= 0 {
+				current.WriteString(cleaned[i:end])
+				i = end - 1
 				continue
 			}
-			if r == '\'' && !inDoubleQuote && !inBacktickQuote {
-				inSingleQuote = !inSingleQuote
-			} else if r == '"' && !inSingleQuote && !inBacktickQuote {
-				inDoubleQuote = !inDoubleQuote
-			} else if r == '`' && !inSingleQuote && !inDoubleQuote {
-				inBacktickQuote = !inBacktickQuote
-			}
 		}
 
-		if r == ';' && !inSingleQuote && !inDoubleQuote && !inBacktickQuote && !inDollarQuote {
+		if r == '\\' && inSingleQuote && i+1 < len(cleaned) {
+			current.WriteByte(r)
+			i++
+			current.WriteByte(cleaned[i])
+			continue
+		}
+		if r == '\'' && !inDoubleQuote && !inBacktickQuote {
+			inSingleQuote = !inSingleQuote
+		} else if r == '"' && !inSingleQuote && !inBacktickQuote {
+			inDoubleQuote = !inDoubleQuote
+		} else if r == '`' && !inSingleQuote && !inDoubleQuote {
+			inBacktickQuote = !inBacktickQuote
+		}
+
+		if r == ';' && !inSingleQuote && !inDoubleQuote && !inBacktickQuote {
 			stmt := strings.TrimSpace(current.String())
 			if stmt != "" && !isIgnoredStatement(stmt) {
 				statements = append(statements, stmt)
 			}
 			current.Reset()
 		} else {
-			current.WriteRune(r)
+			current.WriteByte(r)
 		}
 	}
 

@@ -56,6 +56,40 @@ func TestSplitStatements(t *testing.T) {
 	}
 }
 
+func TestPostgresDollarQuotesAndParameters(t *testing.T) {
+	const drop = "DROP TABLE obsolete_archive"
+	tests := []struct {
+		name  string
+		first string
+	}{
+		{"parameters", "UPDATE employees SET salary = salary * 1.1 WHERE dept_id = $1 AND level = $2"},
+		{"repeated parameters", "SELECT $1, $2, $1, $2"},
+		{"numbered parameter beside quote", "SELECT $1, $$one;two$$"},
+		{"identifier", "SELECT price$usd$net FROM products"},
+		{"untagged", "DO $$ BEGIN PERFORM 1; END $$"},
+		{"tagged", "DO $_body2$ BEGIN PERFORM $1; END $_body2$"},
+		{"case sensitive", "SELECT $tag$one$TAG$;two$tag$"},
+		{"long tag", "SELECT $a_long_tag_beyond_thirty_characters$one;two$a_long_tag_beyond_thirty_characters$"},
+		{"non-ASCII tag", "SELECT $数据$one;--two$数据$"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sql := tt.first + "; " + drop + ";"
+			stmts := SplitStatements(sql)
+			if len(stmts) != 2 || stmts[0] != tt.first || stmts[1] != drop {
+				t.Fatalf("unexpected statements: %q", stmts)
+			}
+			ops, err := NewDDLParser("postgres").ParseDiff(sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ops) != 2 || ops[1].Type != "DROP_TABLE" || ops[1].TargetTable != "obsolete_archive" {
+				t.Fatalf("expected a separate DROP TABLE operation, got %+v", ops)
+			}
+		})
+	}
+}
+
 func TestDDLParserOperations(t *testing.T) {
 	parser := NewDDLParser("postgres")
 
