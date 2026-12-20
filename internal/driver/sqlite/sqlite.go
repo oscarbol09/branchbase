@@ -278,7 +278,7 @@ func (d *SqliteDriver) DeleteBranch(ctx context.Context, branchName string) erro
 	return nil
 }
 
-// ListBranches returns all SQLite database files matching the base filename prefix in the same directory
+// ListBranches lists databases in the same directory matching the base filename prefix and extension.
 func (d *SqliteDriver) ListBranches(ctx context.Context) ([]driver.BranchInfo, error) {
 	select {
 	case <-ctx.Done():
@@ -330,7 +330,7 @@ func (d *SqliteDriver) ListBranches(ctx context.Context) ([]driver.BranchInfo, e
 		if name == baseFile {
 			branchName = d.listedDefaultBranch()
 			isProtected = true
-		} else if strings.HasPrefix(name, basePrefix+"_") && strings.HasSuffix(name, ext) {
+		} else if strings.HasPrefix(name, basePrefix+"_") && filepath.Ext(name) == ext {
 			branchName = strings.TrimPrefix(name, basePrefix+"_")
 			branchName = strings.TrimSuffix(branchName, ext)
 			isProtected = false

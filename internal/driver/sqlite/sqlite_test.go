@@ -214,6 +214,34 @@ func TestListBranches(t *testing.T) {
 	}
 }
 
+func TestListBranchesExtensionlessBase(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"mydb", "mydb_feature_one", "mydb_backup.tar.gz", "mydb_schema.sql", "mydb_notes.txt"} {
+		createDummyDB(t, filepath.Join(dir, name))
+	}
+
+	drv, err := New(Config{BasePath: filepath.Join(dir, "mydb")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	branches, err := drv.ListBranches(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]bool{"main": true, "feature_one": false}
+	for _, branch := range branches {
+		protected, ok := want[branch.Name]
+		if !ok || branch.IsProtected != protected {
+			t.Errorf("unexpected branch: %+v", branch)
+		}
+		delete(want, branch.Name)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing branches: %v", want)
+	}
+}
+
 func TestDeleteBranchProtection(t *testing.T) {
 	tempDir := t.TempDir()
 	basePath := filepath.Join(tempDir, "myapp_dev.db")
