@@ -5,6 +5,11 @@
 
 version: "1"
 
+# Put migration risk rules in .branchbase/risk-policy.yml, for example:
+# on_risk:
+#   high: block
+# Risk level names are case-insensitive. Specify each level at most once.
+
 # Database engine to manage
 # Supported: postgres, mysql, mariadb, sqlite, mongodb
 driver: "postgres"

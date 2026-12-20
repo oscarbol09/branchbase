@@ -2,6 +2,7 @@ package risk
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,6 +75,9 @@ func LoadPolicy(repoRoot, customPath string) (*RiskPolicy, error) {
 	}
 
 	policy := DefaultPolicy()
+	// Decode overrides separately so "low" cannot collide with the default "LOW".
+	defaults := policy.OnRisk
+	policy.OnRisk = nil
 	if err := yaml.Unmarshal(data, policy); err != nil {
 		return nil, fmt.Errorf("invalid YAML in risk policy %s: %w", targetPath, err)
 	}
@@ -82,10 +86,12 @@ func LoadPolicy(repoRoot, customPath string) (*RiskPolicy, error) {
 		return nil, fmt.Errorf("invalid risk policy configuration: %w", err)
 	}
 
+	maps.Copy(defaults, policy.OnRisk)
+	policy.OnRisk = defaults
 	return policy, nil
 }
 
-// Validate ensures all actions and thresholds in the policy are valid.
+// Validate normalizes risk levels and checks the policy's actions and thresholds.
 func (p *RiskPolicy) Validate() error {
 	if p.ConfidenceThreshold < 0 || p.ConfidenceThreshold > 1.0 {
 		return fmt.Errorf("confidence_threshold must be between 0.0 and 1.0, got %f", p.ConfidenceThreshold)
@@ -98,16 +104,28 @@ func (p *RiskPolicy) Validate() error {
 		string(ActionBlock):   true,
 	}
 
+	normalized := make(map[string]string, len(p.OnRisk))
 	for lvl, act := range p.OnRisk {
+		key := strings.ToUpper(strings.TrimSpace(lvl))
+		switch RiskLevel(key) {
+		case RiskLow, RiskMedium, RiskHigh, RiskCritical:
+		default:
+			return fmt.Errorf("invalid on_risk level %q", lvl)
+		}
+		if _, exists := normalized[key]; exists {
+			return fmt.Errorf("duplicate on_risk level %q", key)
+		}
 		if !validActions[strings.ToLower(act)] {
 			return fmt.Errorf("invalid action %q for risk level %q", act, lvl)
 		}
+		normalized[key] = act
 	}
 
 	if p.OnJevUnavailable != "" && !validActions[strings.ToLower(p.OnJevUnavailable)] {
 		return fmt.Errorf("invalid on_jev_unavailable action %q", p.OnJevUnavailable)
 	}
 
+	p.OnRisk = normalized
 	return nil
 }
 
