@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -138,18 +139,18 @@ func (a *RiskAnalyzer) AnalyzeSQL(ctx context.Context, fileName, sqlContent stri
 		schemaSignature = strings.Join(schemaSignatures, ";")
 	}
 
-	// 4. Check cache
-	cacheKey := ComputeCacheKey(sqlContent, schemaSignature)
+	// 4. Cache only the base classification. Older entries may already include
+	// an always_critical override that the current policy no longer has.
+	scope := fmt.Sprintf("base-v2:%q:%q:%q:%s", a.opts.Engine, a.classifier.Name(), a.policy.OnJevUnavailable, schemaSignature)
+	cacheKey := ComputeCacheKey(sqlContent, scope)
 	if a.cache != nil {
 		if cached, hit := a.cache.Get(cacheKey); hit {
-			return cached, nil
+			cached.File = fileName
+			return a.applyCriticalRule(sqlContent, cached), nil
 		}
 	}
 
-	// 5. Check always_critical rule override
-	isCritical, critPattern := a.policy.MatchesAlwaysCriticalForEngine(sqlContent, a.opts.Engine)
-
-	// 6. Execute classification
+	// 5. Execute classification
 	tableCtx := FormatPromptContext(firstMeta)
 	if len(tablesMeta) > 1 {
 		var contexts []string
@@ -226,18 +227,22 @@ func (a *RiskAnalyzer) AnalyzeSQL(ctx context.Context, fileName, sqlContent stri
 		}
 	}
 
-	if isCritical {
-		riskResult.Level = RiskCritical
-		riskResult.Destructive = true
-		riskResult.Flags = append(riskResult.Flags, fmt.Sprintf("always_critical rule: %s", critPattern))
-	}
-
-	// 7. Save to cache
+	// 6. Apply the current policy only after saving the base result.
 	if a.cache != nil {
 		_ = a.cache.Set(cacheKey, riskResult)
 	}
 
-	return riskResult, nil
+	return a.applyCriticalRule(sqlContent, riskResult), nil
+}
+
+func (a *RiskAnalyzer) applyCriticalRule(sql string, result *MigrationRisk) *MigrationRisk {
+	if matched, pattern := a.policy.MatchesAlwaysCriticalForEngine(sql, a.opts.Engine); matched {
+		result.Level = RiskCritical
+		result.Destructive = true
+		// Cache entries are shallow copies. Keep their flag storage untouched.
+		result.Flags = append(slices.Clone(result.Flags), "always_critical rule: "+pattern)
+	}
+	return result
 }
 
 // EvaluateReport computes the aggregated decision and overall action for a set of risks.
