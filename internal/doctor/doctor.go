@@ -97,7 +97,7 @@ func Run(ctx context.Context, repoPath, customConfig string) *DoctorReport {
 		addCheck(CheckResult{
 			Name:    "Git Hooks",
 			Passed:  true,
-			Message: "active in .git/hooks/post-checkout",
+			Message: "active (post-checkout)",
 		})
 	}
 

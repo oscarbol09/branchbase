@@ -2,6 +2,7 @@ package hook
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -141,6 +142,18 @@ func TestInstallHooksWorktree(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wtGitDir, "commondir"), []byte("../../\n"), 0644); err != nil {
 		t.Fatalf("write commondir: %v", err)
 	}
+	// Give the linked worktree enough Git metadata for Git itself to
+	// recognize it when reading the configured hooks path.
+	for _, dir := range []string{"objects", "refs"} {
+		if err := os.MkdirAll(filepath.Join(mainGitDir, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{mainGitDir, wtGitDir} {
+		if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// 3. Setup worktree working copy with .git file
 	wtWorkDir := filepath.Join(tempDir, "worktree_copy")
@@ -221,3 +234,72 @@ func TestInstallHooksRejectsNonShellShebang(t *testing.T) {
 	}
 }
 
+func TestInstallHooksRespectsCoreHooksPath(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+
+	for _, absolute := range []bool{false, true} {
+		name := "relative"
+		if absolute {
+			name = "absolute"
+		}
+		t.Run(name, func(t *testing.T) {
+			repo := t.TempDir()
+			hooksDir := filepath.Join(repo, "custom hooks")
+			runGit := func(args ...string) {
+				t.Helper()
+				cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v: %s", args, err, out)
+				}
+			}
+			runGit("init", "-q")
+			configuredPath := filepath.Base(hooksDir)
+			if absolute {
+				configuredPath = hooksDir
+			}
+			runGit("config", "core.hooksPath", configuredPath)
+			if err := os.MkdirAll(hooksDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			customHook := filepath.Join(hooksDir, "post-checkout")
+			original := "#!/bin/sh\necho custom\n"
+			if err := os.WriteFile(customHook, []byte(original), 0755); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := InstallHooks(repo); err != nil {
+				t.Fatal(err)
+			}
+			if !AreHooksInstalled(repo) {
+				t.Fatal("hooks should be reported installed")
+			}
+			for _, hookName := range []string{"post-checkout", "post-merge"} {
+				data, err := os.ReadFile(filepath.Join(hooksDir, hookName))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(data), hookMarkerStart) {
+					t.Errorf("%s missing BranchBase hook", hookName)
+				}
+				if _, err := os.Stat(filepath.Join(repo, ".git", "hooks", hookName)); !os.IsNotExist(err) {
+					t.Errorf("unexpected hook in default Git hooks directory: %v", err)
+				}
+			}
+			if err := UninstallHooks(repo); err != nil {
+				t.Fatal(err)
+			}
+			if AreHooksInstalled(repo) {
+				t.Fatal("hooks should be reported uninstalled")
+			}
+			data, err := os.ReadFile(customHook)
+			if err != nil || string(data) != original {
+				t.Fatalf("original hook not preserved: %q, %v", data, err)
+			}
+			if _, err := os.Stat(filepath.Join(hooksDir, "post-merge")); !os.IsNotExist(err) {
+				t.Errorf("installed post-merge should be removed: %v", err)
+			}
+		})
+	}
+}
