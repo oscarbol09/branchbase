@@ -49,8 +49,8 @@ Core Commands:
   tui                      Launch interactive terminal UI dashboard
 
 Hook Management:
-  hooks install    Install post-checkout and post-merge hooks into .git/hooks/
-  hooks uninstall  Remove BranchBase hooks from .git/hooks/
+  hooks install    Install post-checkout and post-merge hooks into the configured Git hooks directory
+  hooks uninstall  Remove BranchBase hooks from the configured Git hooks directory
   hooks status     Check if Git hooks are installed and active
 
 Risk Gate (Schema Analysis):
@@ -324,7 +324,7 @@ func runInit(cwd string, skipHooks bool) error {
 		return err
 	}
 
-	fmt.Println("🎣 Installed BranchBase Git hooks in .git/hooks/ (post-checkout, post-merge)")
+	fmt.Println("🎣 Installed BranchBase Git hooks (post-checkout, post-merge)")
 	fmt.Println("\n✨ Setup complete!")
 	fmt.Println("👉 Edit .branchbase.json to configure your database connection.")
 	fmt.Println("👉 Run 'branchbase proxy' to start routing application queries!")
@@ -425,7 +425,7 @@ func runStatus(cwd string, jsonOutput bool, configPath ...string) {
 	fmt.Printf("  • Driver:            %s\n", info.Driver)
 	fmt.Printf("  • Proxy Port:        %d -> Backend: %s\n", info.ProxyPort, info.Backend)
 	if info.HooksInstalled {
-		fmt.Println("  • Git Hooks:         ✅ Active (.git/hooks/post-checkout)")
+		fmt.Println("  • Git Hooks:         ✅ Active (post-checkout)")
 	} else {
 		fmt.Println("  • Git Hooks:         ⚪ Not installed (run 'branchbase hooks install')")
 	}
@@ -849,14 +849,14 @@ func runHooks(cwd, action string) {
 			fmt.Fprintf(os.Stderr, "Failed to install hooks: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Println("✅ BranchBase Git hooks installed successfully in .git/hooks/")
+		fmt.Println("✅ BranchBase Git hooks installed successfully")
 
 	case "uninstall":
 		if err := hook.UninstallHooks(cwd); err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to uninstall hooks: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Println("✅ BranchBase Git hooks removed from .git/hooks/")
+		fmt.Println("✅ BranchBase Git hooks removed")
 
 	case "status":
 		if hook.AreHooksInstalled(cwd) {

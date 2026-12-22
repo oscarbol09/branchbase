@@ -86,8 +86,8 @@ Use `branchbase <command> --help` or `-h` to see usage before any repository or 
 | `branchbase list [--json]` | List all active and ephemeral databases managed by BranchBase with size and status |
 | `branchbase switch <branch> [--no-create]` | Manually switch or provision an isolated database for a specific branch |
 | `branchbase tui` / `dashboard` / `ui` | Launch interactive terminal UI dashboard with keyboard navigation and branch switching |
-| `branchbase hooks install` | Install automated `post-checkout` and `post-merge` hooks into `.git/hooks/` |
-| `branchbase hooks uninstall` | Remove BranchBase hooks from `.git/hooks/` |
+| `branchbase hooks install` | Install automated `post-checkout` and `post-merge` hooks into Git’s configured hooks directory (`core.hooksPath` or `.git/hooks/`) |
+| `branchbase hooks uninstall` | Remove BranchBase hooks from Git’s configured hooks directory |
 | `branchbase hooks status` | Inspect Git hooks installation and activity status |
 | `branchbase doctor` | Diagnose system prerequisites, Docker health, dependencies, and port availability |
 | `branchbase risk analyze <file> [--json] [--offline] [--github]` | Parse and evaluate migration file risk |
@@ -154,7 +154,7 @@ branchbase/
 
 ## How It Works
 
-1. **Detection:** When you run `git checkout <branch>`, BranchBase's hook (`.git/hooks/post-checkout`) detects the branch transition in under 5ms by reading `.git/HEAD`.
+1. **Detection:** When you run `git checkout <branch>`, BranchBase's `post-checkout` hook detects the branch transition in under 5ms by reading `.git/HEAD`.
 2. **Identifier Sanitization:** Special characters like `/` or `-` in branch names (e.g. `feature/stripe-v2`) are converted into safe database identifiers (`feature_stripe_v2`).
 3. **Copy-on-Write Snapshot:**
    * **PostgreSQL:** Disconnects lingering connections to the template and executes `CREATE DATABASE <target> TEMPLATE <source>;` (instant CoW clone).
