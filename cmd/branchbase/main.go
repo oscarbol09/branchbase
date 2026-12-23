@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -524,7 +525,7 @@ func runTUI(cwd string, configPath ...string) {
 		cancel()
 	}()
 
-	if err := tui.Run(ctx, cwd, cfg, drv, os.Stdin, os.Stdout); err != nil {
+	if err := tui.Run(ctx, cwd, cfg, drv, os.Stdin, os.Stdout); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintf(os.Stderr, "TUI error: %v\n", err)
 		os.Exit(1)
 	}
