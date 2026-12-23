@@ -3,9 +3,12 @@ package tui
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -297,5 +300,53 @@ func TestTUIRunArrowKeyNavigation(t *testing.T) {
 	outStr := output.String()
 	if !strings.Contains(outStr, "BranchBase Dashboard") {
 		t.Fatalf("expected output to contain dashboard render, got:\n%s", outStr)
+	}
+}
+
+// idleReader blocks every read until it is released, like a terminal nobody is
+// typing in. It closes reading when the first read starts.
+type idleReader struct {
+	once    sync.Once
+	reading chan struct{}
+	release chan struct{}
+}
+
+func (r *idleReader) Read([]byte) (int, error) {
+	r.once.Do(func() { close(r.reading) })
+	<-r.release
+	return 0, io.EOF
+}
+
+func TestTUIRunStopsOnCancelWithoutKeyPress(t *testing.T) {
+	t.Parallel()
+
+	input := &idleReader{reading: make(chan struct{}), release: make(chan struct{})}
+	defer close(input.release)
+
+	cfg := config.DefaultConfig()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var output bytes.Buffer
+	result := make(chan error, 1)
+	repoPath := t.TempDir()
+	go func() {
+		result <- Run(ctx, repoPath, &cfg, &mockDriver{}, input, &output)
+	}()
+
+	<-input.reading
+	cancel()
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run returned %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run kept waiting for a key after the context was canceled")
+	}
+
+	if !strings.HasSuffix(output.String(), CursorShow+"\n") {
+		t.Error("expected the cursor to be restored on exit")
 	}
 }

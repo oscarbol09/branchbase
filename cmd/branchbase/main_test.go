@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/branchbase/branchbase/internal/config"
 	"github.com/branchbase/branchbase/internal/tui"
@@ -986,5 +989,75 @@ func TestRiskCheckJSONKeepsStdoutClean(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "blocked") {
 		t.Fatalf("stderr %q", stderr.String())
+	}
+}
+
+func TestTUIExitsCleanlyOnSignal(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping binary build in short mode")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("windows cannot send SIGTERM to a child process")
+	}
+
+	tempDir := t.TempDir()
+	bin := filepath.Join(tempDir, "branchbase")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+
+	repoDir := t.TempDir()
+	initGitRepo(t, repoDir)
+	configFile := filepath.Join(tempDir, "config.yaml")
+	if err := os.WriteFile(configFile, []byte("driver: sqlite\nconnection:\n  base_database: app.db\n"), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+
+			cmd := exec.CommandContext(ctx, bin, "--config", configFile, "tui")
+			cmd.Dir = repoDir
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			// An open pipe that never sends a key keeps the TUI waiting for input.
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatalf("stdin pipe: %v", err)
+			}
+			defer func() { _ = stdin.Close() }()
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatalf("stdout pipe: %v", err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+
+			// The first render means the signal handler is installed.
+			var screen strings.Builder
+			buf := make([]byte, 4096)
+			for !strings.Contains(screen.String(), "BranchBase Dashboard") {
+				n, err := stdout.Read(buf)
+				screen.Write(buf[:n])
+				if err != nil {
+					t.Fatalf("TUI ended before its first render: %v\n%s", err, stderr.String())
+				}
+			}
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatalf("signal: %v", err)
+			}
+			if _, err := io.Copy(io.Discard, stdout); err != nil {
+				t.Fatalf("read output: %v", err)
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("exit after %s: %v\n%s", sig, err, stderr.String())
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("unexpected stderr: %s", stderr.String())
+			}
+		})
 	}
 }

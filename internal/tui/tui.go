@@ -307,6 +307,74 @@ func (m *DashboardModel) HandleKey(key string, ctx context.Context) (bool, error
 	}
 }
 
+// keyEvent is one decoded key press, or the error that ended the input.
+type keyEvent struct {
+	key string
+	err error
+}
+
+// readKeys sends every key from reader to keys until a read fails or done is closed.
+func readKeys(reader *bufio.Reader, keys chan<- keyEvent, done <-chan struct{}) {
+	for {
+		key, err := readKey(reader)
+		select {
+		case keys <- keyEvent{key: key, err: err}:
+		case <-done:
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// readKey reads one key press and decodes arrow key escape sequences.
+func readKey(reader *bufio.Reader) (string, error) {
+	b, err := reader.ReadByte()
+	if err != nil {
+		return "", err
+	}
+
+	var key string
+	switch b {
+	case 27: // Escape character
+		if reader.Buffered() > 0 {
+			next1, err1 := reader.ReadByte()
+			if err1 == nil && (next1 == '[' || next1 == 'O') {
+				if reader.Buffered() > 0 {
+					next2, err2 := reader.ReadByte()
+					if err2 == nil {
+						switch next2 {
+						case 'A':
+							key = "up"
+						case 'B':
+							key = "down"
+						case 'C':
+							key = "right"
+						case 'D':
+							key = "left"
+						case '1', '2', '3', '4', '5', '6', '7', '8':
+							if reader.Buffered() > 0 {
+								_, _ = reader.ReadByte()
+							}
+						}
+					}
+				}
+			}
+		}
+		if key == "" {
+			key = "esc"
+		}
+	case '\r', '\n':
+		key = "enter"
+	case 3: // Ctrl+C
+		key = "ctrl+c"
+	default:
+		key = string(b)
+	}
+	return key, nil
+}
+
 // Run executes the interactive TUI event loop reading keys from reader and rendering to writer.
 func Run(ctx context.Context, repoPath string, cfg *config.Config, drv driver.Driver, in io.Reader, out io.Writer) error {
 	if f, ok := in.(*os.File); ok {
@@ -337,60 +405,28 @@ func Run(ctx context.Context, repoPath string, cfg *config.Config, drv driver.Dr
 	// Render initial state
 	_, _ = fmt.Fprint(out, ClearScreen+model.RenderView())
 
+	// A read from a terminal cannot be interrupted, so it runs in its own
+	// goroutine and a canceled context ends the loop without waiting for a key.
+	keys := make(chan keyEvent)
+	done := make(chan struct{})
+	defer close(done)
+	go readKeys(reader, keys, done)
+
 	for {
+		var ev keyEvent
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		default:
+		case ev = <-keys:
 		}
-
-		b, err := reader.ReadByte()
-		if err != nil {
-			if err == io.EOF {
+		if ev.err != nil {
+			if ev.err == io.EOF {
 				return nil
 			}
-			return err
+			return ev.err
 		}
 
-		var key string
-		switch b {
-		case 27: // Escape character
-			if reader.Buffered() > 0 {
-				next1, err1 := reader.ReadByte()
-				if err1 == nil && (next1 == '[' || next1 == 'O') {
-					if reader.Buffered() > 0 {
-						next2, err2 := reader.ReadByte()
-						if err2 == nil {
-							switch next2 {
-							case 'A':
-								key = "up"
-							case 'B':
-								key = "down"
-							case 'C':
-								key = "right"
-							case 'D':
-								key = "left"
-							case '1', '2', '3', '4', '5', '6', '7', '8':
-								if reader.Buffered() > 0 {
-									_, _ = reader.ReadByte()
-								}
-							}
-						}
-					}
-				}
-			}
-			if key == "" {
-				key = "esc"
-			}
-		case '\r', '\n':
-			key = "enter"
-		case 3: // Ctrl+C
-			key = "ctrl+c"
-		default:
-			key = string(b)
-		}
-
-		quit, _ := model.HandleKey(key, ctx)
+		quit, _ := model.HandleKey(ev.key, ctx)
 		if quit {
 			return nil
 		}
