@@ -326,7 +326,7 @@ func Run(ctx context.Context, repoPath string, cfg *config.Config, drv driver.Dr
 		model.SetFlash(fmt.Sprintf("Initial load error: %v", err), "error")
 	}
 
-	reader := bufio.NewReader(in)
+	reader := bufio.NewReader(keyInput{in})
 
 	// Hide cursor and clear screen
 	_, _ = fmt.Fprint(out, CursorHide+ClearScreen)
